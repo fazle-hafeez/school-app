@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -22,16 +23,27 @@ export function AuthLayout({ title, subtitle, children }) {
   );
 }
 
-export function Field({ label, ...props }) {
+export function Field({ label, secureTextEntry, ...props }) {
+  const [visible, setVisible] = useState(false);
+
   return (
     <View className="gap-1.5">
       <Text className="text-sm font-semibold text-brand">{label}</Text>
-      <TextInput
-        accessibilityLabel={label}
-        placeholderTextColor="#8A9B95"
-        className="rounded-2xl border border-brand/10 bg-white px-4 py-4 text-base text-brand focus:border-brand"
-        {...props}
-      />
+      <View className="flex-row items-center rounded-2xl border border-brand/10 bg-white">
+        <TextInput
+          accessibilityLabel={label}
+          placeholderTextColor="#8A9B95"
+          className="flex-1 px-4 py-4 text-base text-brand"
+          secureTextEntry={secureTextEntry && !visible}
+          autoCapitalize={secureTextEntry ? 'none' : undefined}
+          {...props}
+        />
+        {secureTextEntry ? (
+          <Pressable accessibilityRole="button" onPress={() => setVisible(!visible)} className="px-4 py-4">
+            <Text className="font-bold text-brand">{visible ? 'Hide' : 'Show'}</Text>
+          </Pressable>
+        ) : null}
+      </View>
     </View>
   );
 }

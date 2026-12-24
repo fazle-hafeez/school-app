@@ -58,7 +58,7 @@ export default function Home() {
             <Pressable
               key={item.title}
               accessibilityRole="button"
-              onPress={() => console.log(item.title)}
+              onPress={() => item.title === 'Students' && router.push('/principal/classes')}
               className="w-[48%] min-h-[100px] justify-center bg-white rounded-3xl p-4 active:opacity-70"
             >
               <Text className="text-brand text-base font-bold">{item.title}</Text>
