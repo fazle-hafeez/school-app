@@ -4,16 +4,20 @@ import { useEffect, useState } from 'react';
 import { FlatList, Pressable, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button, Field } from '../../components/AuthUI';
+import ScreenHeader from '../../components/ScreenHeader';
+import Skeleton from '../../components/Skeleton';
 import { supabase } from '../../lib/supabase';
 
 export default function Classes() {
   const [classes, setClasses] = useState([]);
+  const [fetching, setFetching] = useState(true);
   const [name, setName] = useState('');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
 
   async function load() {
     const { data, error } = await supabase.from('classes').select('id, name').order('name');
+    setFetching(false);
     if (error) return setMessage(error.message);
     setClasses(data);
   }
@@ -49,18 +53,7 @@ export default function Classes() {
   return (
     <SafeAreaView className="flex-1 bg-brand" edges={['top']}>
       <StatusBar style="light" />
-
-      <View className="flex-row items-center justify-between px-4 py-3">
-        <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={() => router.back()} className="h-12 w-12 items-center justify-center rounded-2xl bg-white/10 active:opacity-70">
-          <Text className="text-2xl text-white">←</Text>
-        </Pressable>
-        <Text className="text-xl font-extrabold text-white">Classes</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Help" onPress={() => {
-          // TODO: help modal
-        }} className="h-12 w-12 items-center justify-center rounded-2xl bg-lime active:opacity-70">
-          <Text className="text-xl font-extrabold text-brand">?</Text>
-        </Pressable>
-      </View>
+      <ScreenHeader title="Classes" />
 
       <FlatList
         className="flex-1 rounded-t-[32px] bg-page"
@@ -78,14 +71,19 @@ export default function Classes() {
             <Text className="mt-3 text-lg font-extrabold text-brand">All classes ({classes.length})</Text>
           </View>
         }
-        ListEmptyComponent={<Text className="py-6 text-center text-muted">No classes yet. Add your first class.</Text>}
+        ListEmptyComponent={fetching ? <Skeleton /> : <Text className="py-6 text-center text-muted">No classes yet. Add your first class.</Text>}
         renderItem={({ item }) => (
-          <View className="flex-row items-center gap-4 rounded-3xl bg-white p-4">
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push({ pathname: '/principal/students', params: { id: item.id, title: item.name } })}
+            className="flex-row items-center gap-4 rounded-3xl bg-white p-4 active:opacity-70"
+          >
             <View className="h-12 w-12 items-center justify-center rounded-2xl bg-lime">
               <Text className="text-lg font-extrabold text-brand">{item.name.charAt(0).toUpperCase()}</Text>
             </View>
             <Text className="flex-1 text-base font-bold text-brand">{item.name}</Text>
-          </View>
+            <Text className="text-2xl text-muted">›</Text>
+          </Pressable>
         )}
       />
     </SafeAreaView>
