@@ -1,77 +1,61 @@
-import { Link, router } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { Pressable, Text } from 'react-native';
-import { AuthLayout, Button, Field } from '../components/AuthUI';
-import { getProfile, supabase } from '../lib/supabase';
+import { Redirect } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
+import { Text, View } from 'react-native';
+import { Button } from '../components/AuthUI';
+import SchoolLoader from '../components/SchoolLoader';
+import { friendlyError } from '../lib/errors';
+import { isOffline } from '../lib/network';
+import { getProfile, savedProfile, supabase } from '../lib/supabase';
 
-const isEmail = (text) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text.trim());
+const MIN_TIME = 2600; // loading screen kam az kam itni der dikhe (ms)
 
-export default function Login() {
-    const [email, setEmail] = useState('');
-    const [password, setPassword] = useState('');
-    const [emailError, setEmailError] = useState('');
-    const [loading, setLoading] = useState(true);
-    const [message, setMessage] = useState('');
+export default function Index() {
+  const [href, setHref] = useState(null);
+  const [error, setError] = useState('');
+  const [waited, setWaited] = useState(false);
 
-    async function openHome() {
-        const profile = await getProfile();
-        if (profile) return router.replace(`/${profile.role}`);
-        const { data } = await supabase.auth.getSession();
-        if (data.session) router.replace('/signup');
+  useEffect(() => {
+    const timer = setTimeout(() => setWaited(true), MIN_TIME);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const check = useCallback(async () => {
+    setError('');
+    try {
+      const saved = savedProfile();
+      if (await isOffline()) {
+        if (saved) return setHref(`/${saved.role}`);
+        throw new Error('Network request failed');
+      }
+
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return setHref('/login');
+      // Pehle se login hai to profile ki API call nahi
+      if (saved?.id === session.user.id) return setHref(`/${saved.role}`);
+
+      const profile = await getProfile();
+      if (!profile) return setHref('/signup'); // school register nahi hua
+      setHref(`/${profile.role}`);
+    } catch (e) {
+      setError(friendlyError(e));
     }
+  }, []);
 
-    useEffect(() => {
-        openHome().catch((e) => setMessage(e.message)).finally(() => setLoading(false));
-    }, []);
+  useEffect(() => {
+    check();
+  }, [check]);
 
-    function checkEmail() {
-        const valid = isEmail(email);
-        setEmailError(valid ? '' : 'Enter a valid email, e.g. name@school.com');
-        return valid;
-    }
+  if (href && waited) return <Redirect href={href} />;
 
-    async function login() {
-        setMessage('');
-        if (!checkEmail()) return;
-        setLoading(true);
-        try {
-            const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-            if (error) throw error;
-            await openHome();
-        } catch (e) {
-            setMessage(e.message);
-        } finally {
-            setLoading(false);
-        }
-    }
-
+  if (error) {
     return (
-        <AuthLayout title="Welcome back" subtitle="Sign in to your school">
-            <Field
-                label="Email"
-                value={email}
-                onChangeText={(text) => {
-                    setEmail(text);
-                    setEmailError('');
-                }}
-                onBlur={() => email && checkEmail()}
-                error={emailError}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="email-address"
-                placeholder="name@school.com"
-            />
-            <Field label="Password" value={password} onChangeText={setPassword} secureTextEntry placeholder="Your password" />
-            {message ? <Text className="text-red-700">{message}</Text> : null}
-            <Button title="Sign in" loading={loading} onPress={login} />
-            <Link href="/signup" asChild>
-                <Pressable className="py-3 active:opacity-60">
-                    <Text className="font-semibold text-gray-800">
-                        Principal?{' '}
-                        <Text className="font-semibold text-blue-600 underline">Register your school</Text>
-                    </Text>
-                </Pressable>
-            </Link>
-        </AuthLayout>
+      <View className="flex-1 justify-center gap-4 bg-page px-8">
+        <Text className="text-center text-xl font-extrabold text-brand">Something went wrong</Text>
+        <Text className="text-center text-muted">{error}</Text>
+        <Button title="Try again" onPress={check} />
+      </View>
     );
+  }
+
+  return <SchoolLoader />;
 }

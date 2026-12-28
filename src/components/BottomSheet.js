@@ -36,7 +36,7 @@ export default function BottomSheet({ visible, onClose, children }) {
 
   return (
     <Modal visible={mounted} transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
-      <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.4)', opacity: progress }]} />
+      <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.8)', opacity: progress }]} />
       <View style={{ flex: 1, justifyContent: 'flex-end', paddingBottom: keyboard }}>
         <Pressable style={{ flex: 1 }} accessibilityLabel="Close" onPress={onClose} />
         <Animated.View style={{ maxHeight, transform: [{ translateY }] }}>

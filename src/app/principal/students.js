@@ -1,108 +1,343 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import * as Network from 'expo-network';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState } from 'react';
-import { Alert, FlatList, Pressable, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { FlatList, Pressable, RefreshControl, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button, Field } from '../../components/AuthUI';
 import BottomSheet from '../../components/BottomSheet';
+import ConfirmModal from '../../components/ConfirmModal';
+import OfflineEmpty from '../../components/OfflineEmpty';
+import ReasonInput from '../../components/ReasonInput';
 import ScreenHeader from '../../components/ScreenHeader';
 import Skeleton from '../../components/Skeleton';
-import { supabase } from '../../lib/supabase';
+import Toast from '../../components/Toast';
+import { isPending, queue, read, sync, write } from '../../lib/attendanceStore';
+import { friendlyError } from '../../lib/errors';
+import { isOffline } from '../../lib/network';
+import { getProfile, supabase } from '../../lib/supabase';
+import { useReconnect } from '../../lib/useReconnect';
+
+const BADGE = { present: 'bg-lime', absent: 'bg-red-200', leave: 'bg-peach' };
+const ICONS = { present: 'checkmark-circle', absent: 'close-circle', leave: 'document-text' };
+
+function toDay(d) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+const byRoll = (a, b) => (a.roll_no ?? '').localeCompare(b.roll_no ?? '', undefined, { numeric: true });
 
 function nextRoll(list) {
   const numbers = list.map((s) => Number(s.roll_no)).filter(Number.isInteger);
   return String(Math.max(0, ...numbers) + 1);
 }
 
+function Action({ icon, label, onPress, danger }) {
+  return (
+    <Pressable accessibilityRole="button" onPress={onPress} className="min-h-[52px] flex-row items-center gap-4 rounded-2xl bg-white px-4 active:opacity-60">
+      <Ionicons name={icon} size={22} color={danger ? '#B91C1C' : '#0B2E26'} />
+      <Text className={`text-base font-semibold ${danger ? 'text-red-700' : 'text-brand'}`}>{label}</Text>
+    </Pressable>
+  );
+}
+
 export default function Students() {
-  const { id, title } = useLocalSearchParams();
-  const [students, setStudents] = useState([]);
+  const { id, title, date: dateParam } = useLocalSearchParams();
+  const date = dateParam || toDay(new Date());
+  const isToday = date === toDay(new Date());
+  const isPast = date < toDay(new Date());
+  const key = `attendance:${id}:${date}`;
+
+  const [allStudents, setAllStudents] = useState([]);
+  const students = allStudents; // har date par saare students
+  const [marks, setMarks] = useState({});
+  const [reasons, setReasons] = useState({});
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState(false);
-  const [editId, setEditId] = useState(null);
+  const [view, setView] = useState('form'); // 'actions' | 'leave' | 'password' | 'form'
+  const [selected, setSelected] = useState(null);
   const [name, setName] = useState('');
   const [rollNo, setRollNo] = useState('');
+  const [joinedOn, setJoinedOn] = useState(toDay(new Date()));
+  const [reason, setReason] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [resetInfo, setResetInfo] = useState(null); // naya login dikhane ke liye
   const [fetching, setFetching] = useState(true);
+  const [offline, setOffline] = useState(false); // offline aur cache bhi nahi
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState('');
+  const [toast, setToast] = useState(null);
+  const [confirming, setConfirming] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const reconnected = useReconnect();
+  const [deleting, setDeleting] = useState(false);
+  // Offline mein bhi buttons dikhein, is liye role phone mein yaad rakhte hain
+  const [role, setRole] = useState(() => read('students:role', null));
+  const canManage = role === 'principal' || role === 'teacher'; // add aur edit
+  const canDelete = role === 'principal';
+  // Purani date par lagi hui attendance sirf principal badal sakta hai
+  const isLocked = (studentId) => isPast && role !== 'principal' && Boolean(marks[studentId]);
+
+  const showError = (message) => setToast({ type: 'error', message });
+  const showSuccess = (message) => setToast({ type: 'success', message });
+  const hideToast = () => setToast(null);
+
+  useEffect(() => {
+    isOffline()
+      .then(async (noNet) => {
+        if (noNet) return;
+        const p = await getProfile();
+        if (!p?.role) return;
+        setRole(p.role);
+        write('students:role', p.role);
+      })
+      .catch(() => { });
+  }, [reconnected]);
+
+  // Internet na ho to server ko kuch bheje baghair message dikhayen
+  async function online() {
+    const net = await Network.getNetworkStateAsync();
+    if (net.isConnected === false || net.isInternetReachable === false) {
+      setOpen(false); // khula modal band ho jaye
+      showError('Internet connection required.');
+      return false;
+    }
+    return true;
+  }
 
   async function load() {
-    const { data, error } = await supabase.from('students').select('id, name, roll_no').eq('class_id', id);
+    // Pehle phone mein saved data dikhayen
+    const cached = read(`students:${id}`, null);
+    if (cached) {
+      setAllStudents(cached);
+      setMarks(read(key, {}));
+      setReasons(read(`${key}:reasons`, {}));
+      setFetching(false);
+    }
+
+    // Offline ho to server ko call hi nahi
+    const noNet = await isOffline();
+    setOffline(noNet && !cached);
+    if (noNet) {
+      setFetching(false);
+      return cached ?? [];
+    }
+
+    await sync();
+
+    const { data, error } = await supabase.from('students').select('id, name, roll_no, joined_on, user_id').eq('class_id', id);
+    const list = data ? data.sort(byRoll) : read(`students:${id}`, []);
+    // Saved list dikh rahi ho to offline par koi message nahi
+    if (error && !cached) showError('No internet connection.');
+    if (!error) write(`students:${id}`, list);
+
+    let saved = read(key, {});
+    let notes = read(`${key}:reasons`, {});
+    if (!isPending(key)) {
+      const server = await supabase.from('attendance').select('student_id, status, reason').eq('date', date).in('student_id', list.map((s) => s.id));
+      if (!server.error) {
+        saved = Object.fromEntries(server.data.map((r) => [r.student_id, r.status]));
+        notes = Object.fromEntries(server.data.map((r) => [r.student_id, r.reason ?? '']));
+        write(key, saved);
+        write(`${key}:reasons`, notes);
+      }
+    }
+
+    setAllStudents(list);
+    setMarks(saved);
+    setReasons(notes);
     setFetching(false);
-    if (error) return setMessage(error.message);
-    const list = data.sort((a, b) => (a.roll_no ?? '').localeCompare(b.roll_no ?? '', undefined, { numeric: true }));
-    setStudents(list);
     return list;
   }
 
-  useEffect(() => {
-    load();
-  }, [id]);
+  // Screen par wapas aate hi list refresh hoti hai
+  useFocusEffect(
+    useCallback(() => {
+      load().catch((e) => {
+        showError(friendlyError(e));
+        setFetching(false);
+      });
+    }, [id, date, reconnected])
+  );
 
-  // No student = add mode, with a student = edit mode
-  function openSheet(student) {
-    setMessage('');
-    setEditId(student?.id ?? null);
-    setName(student?.name ?? '');
-    setRollNo(student ? student.roll_no ?? '' : nextRoll(students));
+  async function refresh() {
+    if (!(await online())) return; // offline ho to sirf message
+    setRefreshing(true);
+    try {
+      await load();
+    } catch (e) {
+      showError(friendlyError(e));
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function toRows(statuses, notes, list) {
+    return list
+      .filter((s) => statuses[s.id])
+      .map((s) => ({ student_id: s.id, date, status: statuses[s.id], reason: statuses[s.id] === 'leave' ? notes[s.id] || null : null }));
+  }
+
+  // Saves on the phone first, then sends to Supabase
+  async function mark(ids, status, note = '') {
+    if (!(await online())) return;
+    if (ids.some(isLocked)) return showError('Only the principal can change past attendance.');
+    const nextMarks = { ...marks };
+    const nextReasons = { ...reasons };
+    ids.forEach((studentId) => {
+      nextMarks[studentId] = status;
+      nextReasons[studentId] = note;
+    });
+    setMarks(nextMarks);
+    setReasons(nextReasons);
+    setOpen(false);
+    write(key, nextMarks);
+    write(`${key}:reasons`, nextReasons);
+    queue(key, toRows(nextMarks, nextReasons, students));
+    const error = await sync();
+
+    const who = ids.length === 1 ? students.find((s) => s.id === ids[0])?.name : `${ids.length} students`;
+    if (error) showError(`Attendance for ${who} is saved on this phone but not yet synced to the server.`);
+  }
+
+  async function openActions(student) {
+    setSelected(student);
+    setView('actions');
     setOpen(true);
   }
 
+  async function openForm(student) {
+    if (!(await online())) return;
+    setSelected(student ?? null);
+    setName(student?.name ?? '');
+    setRollNo(student ? student.roll_no ?? '' : nextRoll(allStudents));
+    setJoinedOn(student ? student.joined_on ?? '' : toDay(new Date()));
+    setView('form');
+    setOpen(true);
+  }
+
+  async function openAccount(student) {
+    if (!(await online())) return;
+    setOpen(false);
+    router.push({ pathname: '/principal/create-student', params: { studentId: student.id, name: student.name } });
+  }
+
   async function saveStudent() {
-    if (!name.trim()) return setMessage('Enter the student name.');
-    setMessage('');
+    if (!name.trim()) return showError("Student name is missing. Please enter the student's full name.");
+    if (!selected && joinedOn) {
+      const [y, m, d] = joinedOn.split('-').map(Number);
+      if (toDay(new Date(y, m - 1, d)) !== joinedOn || joinedOn > toDay(new Date())) {
+        return showError('Invalid joining date. Use YYYY-MM-DD and do not pick a future date.');
+      }
+    }
+    if (!(await online())) return;
     setSaving(true);
     try {
       const values = { name: name.trim(), roll_no: rollNo.trim() || null };
-      if (editId) {
-        const { error } = await supabase.from('students').update(values).eq('id', editId).select('id').single();
+      if (selected) {
+        const { error } = await supabase.from('students').update(values).eq('id', selected.id).select('id').single();
         if (error) throw error;
         await load();
         setOpen(false);
+        showSuccess(`Changes to ${values.name}'s details have been saved.`);
       } else {
         const { data: room, error: classError } = await supabase.from('classes').select('school_id').eq('id', id).single();
         if (classError) throw classError;
-        const { error } = await supabase.from('students').insert({ ...values, class_id: id, school_id: room.school_id });
+        const { error } = await supabase.from('students').insert({ ...values, joined_on: joinedOn || undefined, class_id: id, school_id: room.school_id });
         if (error) throw error;
-        setMessage(`${values.name} added ✓`);
         setName('');
-        const list = await load();
-        if (list) setRollNo(nextRoll(list));
+        setRollNo(nextRoll(await load()));
+        showSuccess(`${values.name} has been added to this class. You can add the next student.`);
       }
     } catch (e) {
-      setMessage(e.code === '23505' ? 'This roll number is already used in this class.' : e.message);
+      showError(
+        e.code === '23505'
+          ? `Roll number ${rollNo.trim()} is already used in this class. Please choose another one.`
+          : `Could not save the student: ${e.message}`
+      );
     } finally {
       setSaving(false);
     }
   }
 
-  function confirmDelete() {
-    Alert.alert('Delete student?', `${name} and all their attendance will be permanently deleted.`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          const { error } = await supabase.from('students').delete().eq('id', editId);
-          if (error) return setMessage(error.message);
-          setOpen(false);
-          await load();
-        },
-      },
-    ]);
+  // Pehle sheet band, phir modal (iOS par dono modal aik saath nahi badalte)
+  async function askDelete() {
+    if (!(await online())) return;
+    setOpen(false);
+    setTimeout(() => setConfirming(true), 350);
+  }
+
+  async function deleteStudent() {
+    if (!(await online())) return setConfirming(false);
+    setDeleting(true);
+    try {
+      const { error } = await supabase.from('students').delete().eq('id', selected.id).select('id').single();
+      if (error) throw error;
+      // Drop this student from anything still waiting to sync
+      if (isPending(key)) queue(key, toRows(marks, reasons, students.filter((s) => s.id !== selected.id)));
+      await load();
+      showSuccess(`${selected.name} and their attendance records have been deleted.`);
+    } catch (e) {
+      showError(`Could not delete ${selected.name}: ${e.message}`);
+    } finally {
+      setDeleting(false);
+      setConfirming(false);
+    }
+  }
+
+  async function callReset(body) {
+    const { data, error } = await supabase.functions.invoke('reset-student-password', { body });
+    if (error) {
+      const info = await error.context?.json?.().catch(() => null);
+      throw new Error(info?.error ?? error.message);
+    }
+    return data;
+  }
+
+  async function openPassword(student) {
+    if (!(await online())) return;
+    setNewPassword('');
+    setLoginEmail('');
+    setView('password');
+    try {
+      const data = await callReset({ studentId: student.id });
+      setLoginEmail(data.email);
+    } catch (e) {
+      showError(`Could not load the email: ${e.message}`);
+    }
+  }
+
+  // Bacha password bhool jaye to naya set karein
+  async function resetPassword() {
+    if (newPassword.length < 8) return showError('Password is too short. Use at least 8 characters.');
+    if (!(await online())) return;
+    setSaving(true);
+    try {
+      const data = await callReset({ studentId: selected.id, password: newPassword });
+      setOpen(false);
+      const info = `Login: ${data.email}\nNew password: ${newPassword}`;
+      setTimeout(() => setResetInfo(info), 350); // pehle sheet band ho
+    } catch (e) {
+      showError(`Could not reset the password: ${e.message}`);
+    } finally {
+      setSaving(false);
+    }
   }
 
   const query = search.trim().toLowerCase();
   const shown = students.filter((s) => s.name.toLowerCase().includes(query) || s.roll_no?.toLowerCase() === query);
+  const unmarked = students.filter((s) => !marks[s.id]);
 
   return (
     <SafeAreaView className="flex-1 bg-brand" edges={['top', 'bottom']}>
       <StatusBar style="light" />
-      <ScreenHeader title={title} />
+      <ScreenHeader title={isToday ? title : `${title} · ${date}`} />
 
       <View className="flex-1 overflow-hidden rounded-t-[32px] bg-page">
         {students.length > 0 && (
-          <View className="px-5 pt-5">
+          <View className="gap-3 px-5 pt-5">
             <TextInput
               accessibilityLabel="Search students"
               value={search}
@@ -111,7 +346,14 @@ export default function Students() {
               placeholderTextColor="#8A9B95"
               className="rounded-xl border border-brand/10 bg-white px-4 py-3 text-brand"
             />
-            <Text className="mt-3 text-lg font-extrabold text-brand">Students ({shown.length})</Text>
+            <View className="flex-row items-center justify-between">
+              <Text className="text-lg font-extrabold text-brand">Students ({shown.length})</Text>
+              {unmarked.length > 0 && (
+                <Pressable accessibilityRole="button" onPress={() => mark(unmarked.map((s) => s.id), 'present')} className="min-h-[44px] justify-center rounded-full bg-lime px-4">
+                  <Text className="text-xs font-bold text-brand">Mark remaining present</Text>
+                </Pressable>
+              )}
+            </View>
           </View>
         )}
 
@@ -120,67 +362,171 @@ export default function Students() {
           keyExtractor={(item) => item.id}
           contentContainerClassName="gap-3 p-5 pb-28"
           keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={refresh}
+              colors={['#0B2E26']}
+              tintColor="#0B2E26"
+            />
+          }
           ListEmptyComponent={
             fetching ? (
               <Skeleton rows={8} />
+            ) : offline && !students.length ? (
+              <OfflineEmpty />
             ) : students.length ? (
               <Text className="py-10 text-center text-muted">No match for “{search}”.</Text>
             ) : (
               <View className="items-center px-6 py-16">
                 <View className="h-24 w-24 items-center justify-center rounded-full bg-lime/40">
-                  <Text className="text-4xl">🎓</Text>
+                  <Ionicons name="school" size={40} color="#0B2E26" />
                 </View>
                 <Text className="mt-5 text-xl font-extrabold text-brand">No students yet</Text>
-                <Text className="mt-2 text-center text-muted">Tap the + button to add the first student to this class.</Text>
+                <Text className="mt-2 text-center text-muted">
+                  {isToday && canManage ? 'Tap the + button to add the first student to this class.' : 'No student in this class yet.'}
+                </Text>
               </View>
             )
           }
-          renderItem={({ item }) => (
-            <View className="flex-row items-center rounded-3xl bg-white">
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => router.push({ pathname: '/principal/attendance', params: { id, title } })}
-                className="flex-1 flex-row items-center gap-4 p-4 active:opacity-70"
-              >
-                <View className="h-12 w-12 items-center justify-center rounded-2xl bg-lime">
-                  <Text className="font-extrabold text-brand">{item.roll_no ?? '–'}</Text>
+          renderItem={({ item }) => {
+            const status = marks[item.id];
+            const note = status === 'leave' ? reasons[item.id] : '';
+            return (
+              <Pressable accessibilityRole="button" onPress={() => openActions(item)} className="rounded-3xl bg-white p-4 active:opacity-70">
+                <View className="flex-row items-center gap-3">
+                  <View className="h-12 w-12 items-center justify-center rounded-full bg-lime">
+                    <Text className="text-lg font-extrabold text-brand">{item.name.trim().charAt(0).toUpperCase()}</Text>
+                  </View>
+
+                  <View className="flex-1">
+                    <Text numberOfLines={1} className="text-base font-bold capitalize text-brand">{item.name}</Text>
+                    <Text className="text-xs text-muted">Roll no. {item.roll_no ?? '–'}</Text>
+                  </View>
+
+                  <View className={`rounded-full px-3 py-1 ${status ? BADGE[status] : 'bg-brand/10'}`}>
+                    <Text className="text-xs font-bold capitalize text-brand">{status ?? 'Not marked'}</Text>
+                  </View>
+                  {isLocked(item.id) && <Ionicons name="lock-closed" size={16} color="#B45309" />}
+                  <Ionicons name="ellipsis-vertical" size={20} color="#4F625C" />
                 </View>
-                <Text className="flex-1 text-base font-bold text-brand">{item.name}</Text>
+
+                {note ? (
+                  <View className="ml-[60px] mt-3 flex-row items-start gap-2 rounded-xl bg-page px-3 py-2">
+                    <Ionicons name="chatbubble-ellipses-outline" size={16} color="#B45309" />
+                    <Text className="flex-1 text-sm text-brand">{note}</Text>
+                  </View>
+                ) : null}
               </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Edit ${item.name}`}
-                onPress={() => openSheet(item)}
-                className="h-16 w-14 items-center justify-center active:opacity-60"
-              >
-                <Text className="text-2xl font-bold text-muted">⋮</Text>
-              </Pressable>
-            </View>
-          )}
+            );
+          }}
         />
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Add student"
-          onPress={() => openSheet()}
-          className="absolute bottom-6 right-6 h-16 w-16 items-center justify-center rounded-full bg-brand active:opacity-80"
-        >
-          <Text className="text-3xl text-lime">+</Text>
-        </Pressable>
+        {isToday && canManage && !fetching && (
+          <Pressable accessibilityRole="button" accessibilityLabel="Add student" onPress={() => openForm()} className="absolute bottom-6 right-6 h-16 w-16 items-center justify-center rounded-full bg-brand active:opacity-80">
+            <Ionicons name="add" size={32} color="#C8F560" />
+          </Pressable>
+        )}
       </View>
 
       <BottomSheet visible={open} onClose={() => setOpen(false)}>
-        <Text className="text-xl font-extrabold text-brand">{editId ? 'Edit student' : 'Add student'}</Text>
-        <Field label="Student name" value={name} onChangeText={setName} placeholder="e.g. Ahmed Khan" />
-        <Field label="Roll number" value={rollNo} onChangeText={setRollNo} keyboardType="number-pad" placeholder="e.g. 1" />
-        {message ? <Text className="text-brand">{message}</Text> : null}
-        <Button title={editId ? 'Save changes' : 'Add student'} loading={saving} onPress={saveStudent} />
-        {editId ? (
-          <Pressable accessibilityRole="button" onPress={confirmDelete} className="min-h-[48px] items-center justify-center">
-            <Text className="font-bold text-red-700">Delete student</Text>
-          </Pressable>
-        ) : null}
+        {view === 'actions' && selected && (
+          <>
+            <Text className="text-xl font-extrabold text-brand">{selected.name}</Text>
+            {isLocked(selected.id) ? (
+              <View className="flex-row items-center gap-3 rounded-2xl bg-peach px-4 py-3">
+                <Ionicons name="lock-closed" size={20} color="#B45309" />
+                <Text className="flex-1 text-sm font-semibold text-brand">Attendance is locked. Only the principal can change it.</Text>
+              </View>
+            ) : (
+              <>
+                <Action icon={ICONS.present} label="Mark present" onPress={() => mark([selected.id], 'present')} />
+                <Action icon={ICONS.absent} label="Mark absent" onPress={() => mark([selected.id], 'absent')} />
+                <Action
+                  icon={ICONS.leave}
+                  label="Mark leave"
+                  onPress={async () => {
+                    if (!(await online())) return;
+                    setReason(reasons[selected.id] ?? '');
+                    setView('leave');
+                  }}
+                />
+              </>
+            )}
+            {canManage && (
+              <>
+                {selected.user_id ? (
+                  <Action
+                    icon="key-outline"
+                    label="Reset password"
+                    onPress={() => openPassword(selected)}
+                  />
+                ) : (
+                  <Action icon="person-add-outline" label="Create account" onPress={() => openAccount(selected)} />
+                )}
+                <Action icon="create-outline" label="Edit student" onPress={() => openForm(selected)} />
+                {canDelete && <Action icon="trash-outline" label="Delete student" danger onPress={askDelete} />}
+              </>
+            )}
+          </>
+        )}
+
+        {view === 'leave' && selected && (
+          <>
+            <Text className="text-xl font-extrabold text-brand">Leave for {selected.name}</Text>
+            <ReasonInput value={reason} onChangeText={setReason} />
+            <Button title="Save leave" onPress={() => mark([selected.id], 'leave', reason.trim())} />
+          </>
+        )}
+
+        {view === 'password' && selected && (
+          <>
+            <Text className="text-xl font-extrabold text-brand">New password for {selected.name}</Text>
+            <Text className="font-semibold text-brand">Email</Text>
+            <View accessibilityState={{ disabled: true }} className="min-h-[52px] justify-center rounded-xl border border-brand/10 bg-brand/10 px-4">
+              <Text selectable className="text-muted">{loginEmail || 'Loading...'}</Text>
+            </View>
+            <Field label="New password" value={newPassword} onChangeText={setNewPassword} autoCapitalize="none" placeholder="At least 8 characters" />
+            <Button title="Change password" loading={saving} onPress={resetPassword} />
+          </>
+        )}
+
+        {view === 'form' && (
+          <>
+            <Text className="text-xl font-extrabold text-brand">{selected ? 'Edit student' : 'Add student'}</Text>
+            <Field label="Student name" value={name} onChangeText={setName} placeholder="e.g. Ahmed Khan" />
+            <Field label="Roll number" value={rollNo} onChangeText={setRollNo} keyboardType="number-pad" placeholder="e.g. 1" />
+            {!selected && <Field label="Joining date" value={joinedOn} onChangeText={setJoinedOn} placeholder="YYYY-MM-DD" />}
+            <Button title={selected ? 'Save changes' : 'Add student'} loading={saving} onPress={saveStudent} />
+          </>
+        )}
+
+        {open && <Toast toast={toast} onHide={hideToast} />}
       </BottomSheet>
+
+      {!open && <Toast toast={toast} onHide={hideToast} />}
+
+      <ConfirmModal
+        visible={confirming}
+        title="Delete student?"
+        message={`This will permanently delete ${selected?.name} and all of their attendance records. This cannot be undone.`}
+        confirmLabel="Delete"
+        loading={deleting}
+        onCancel={() => setConfirming(false)}
+        onConfirm={deleteStudent}
+      />
+
+      <ConfirmModal
+        visible={!!resetInfo}
+        title="Password changed"
+        message={resetInfo}
+        icon="key-outline"
+        danger={false}
+        hideCancel
+        confirmLabel="Done"
+        onCancel={() => setResetInfo(null)}
+        onConfirm={() => setResetInfo(null)}
+      />
     </SafeAreaView>
   );
 }

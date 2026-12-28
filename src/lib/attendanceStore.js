@@ -16,12 +16,16 @@ export async function sync() {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session) return 'Not signed in';
 
+  let failed = null;
   for (const [key, rows] of Object.entries(read(PENDING, {}))) {
     const { error } = await supabase.from('attendance').upsert(
       rows.map((row) => ({ ...row, marked_by: session.user.id })),
       { onConflict: 'student_id,date' }
     );
-    if (error) return error.message;
+    if (error) {
+      failed = error.message;
+      continue; // baqi classes sync hoti rahen
+    }
 
     const pending = read(PENDING, {});
     // Keep it if the user saved again while we were sending
@@ -30,5 +34,21 @@ export async function sync() {
       write(PENDING, pending);
     }
   }
-  return null;
+  return failed;
+}
+
+// Logout se PEHLE chalayein. Sirf hamara cache mitata hai, login ka data nahi chherta.
+export async function clearCache() {
+  try {
+    await sync();
+  } catch {
+    // internet na ho to pending attendance phone mein hi rehti hai
+  }
+  const pending = Object.keys(read(PENDING, {}));
+  const keep = new Set([PENDING, ...pending, ...pending.map((k) => `${k}:reasons`)]);
+  const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
+  keys
+    .filter((k) => k === 'lastUser' || /^(attendance|students|classes):/.test(k))
+    .filter((k) => !keep.has(k))
+    .forEach((k) => localStorage.removeItem(k));
 }
