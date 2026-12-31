@@ -23,8 +23,15 @@ export async function sync() {
       { onConflict: 'student_id,date' }
     );
     if (error) {
+      // The database rejects holiday attendance, so retrying will never work
+      const holiday = error.code === 'P0001' && /holiday/i.test(error.message);
       failed = error.message;
-      continue; // baqi classes sync hoti rahen
+      if (holiday) {
+        const waiting = read(PENDING, {});
+        delete waiting[key];
+        write(PENDING, waiting);
+      }
+      continue; // other classes keep syncing
     }
 
     const pending = read(PENDING, {});

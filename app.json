@@ -7,13 +7,13 @@
     "icon": "./assets/images/icon.png",
     "scheme": "schoolapp",
     "userInterfaceStyle": "automatic",
-    "backgroundColor": "#0B2E26",
+    "backgroundColor": "#0F3D99",
     "ios": {
       "icon": "./assets/images/icon.png"
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#C8F560",
+        "backgroundColor": "#0F3D99",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
@@ -30,13 +30,14 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#0B2E26",
+          "backgroundColor": "#0F3D99",
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 112
+          "imageWidth": 115
         }
       ],
       "expo-sqlite",
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      "expo-image"
     ],
     "experiments": {
       "typedRoutes": true,

@@ -108,7 +108,7 @@ async function localPhotos(inputPaths) {
 }
 
 // Pehle phone wali photo, baqi server se (sirf online)
- export async function loadPhotos(paths) {
+export async function loadPhotos(paths) {
     const local = await localPhotos(paths);
     const missing = (Array.isArray(paths) ? paths : []).filter(p => !local[p]);
 
@@ -387,7 +387,7 @@ export function SubmitSheet({
                 await FileSystem.copyAsync({
                     from: converted.uri,
                     to: localPhoto(path),
-                }).catch(() => {});
+                }).catch(() => { });
             }
 
             const { error: saveError } = await supabase
@@ -668,7 +668,7 @@ export function CheckSheet({ homework, onClose }) {
         // Background mein, screen nahi rukti
         prefetchPhotos(
             (subs.data ?? []).flatMap(s => s.photo_paths ?? [])
-        ).catch(() => {});
+        ).catch(() => { });
     }
 
     useEffect(() => {

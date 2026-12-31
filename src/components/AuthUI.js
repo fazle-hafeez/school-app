@@ -10,13 +10,13 @@ export function AuthLayout({ title, subtitle, children }) {
                 <ScrollView className="flex-1" contentContainerClassName="grow" keyboardShouldPersistTaps="handled"
                     bounces={false} overScrollMode="never">
                     <View className="overflow-hidden bg-brand px-6 pt-10 pb-10">
-                        <View className="absolute -right-16 -top-16 h-52 w-52 rounded-full bg-lime/20" />
-                        <View className="absolute right-10 top-16 h-20 w-20 rounded-full bg-lime/30" />
-                        <View className="h-14 w-14 items-center justify-center rounded-2xl bg-lime">
-                            <Text className="text-2xl font-extrabold text-brand">S</Text>
+                        <View style={{ position: 'absolute', right: -64, top: -64, width: 208, height: 208, borderRadius: 104, borderWidth: 28, borderColor: '#2A63CC' }} />
+                        <View style={{ position: 'absolute', right: 40, top: 96, width: 44, height: 44, borderRadius: 22, backgroundColor: '#4CC3FF' }} />
+                        <View style={{ width: 56, height: 56, borderRadius: 16, backgroundColor: '#4CC3FF', alignItems: 'center', justifyContent: 'center' }}>
+                            <Text style={{ fontSize: 24, fontWeight: '800', color: '#0F3D99' }}>S</Text>
                         </View>
-                        <Text className="mt-6 text-4xl font-extrabold text-white">{title}</Text>
-                        <Text className="mt-2 text-base text-soft">{subtitle}</Text>
+                        <Text className="mt-6 text-3xl font-extrabold text-white">{title}</Text>
+                        <Text style={{ marginTop: 8, fontSize: 16, color: '#C3D4F5' }}>{subtitle}</Text>
                     </View>
                     <View className="grow bg-brand">
                         <View className="grow gap-4 rounded-t-[36px] bg-page p-6 pb-12">{children}</View>
@@ -63,9 +63,9 @@ export function Button({ title, loading, onPress }) {
             accessibilityRole="button"
             disabled={loading}
             onPress={onPress}
-            className="mt-2 min-h-[56px] items-center justify-center rounded-2xl bg-brand active:opacity-80"
+            className="mt-2 min-h-[56px] items-center justify-center rounded-2xl bg-[#0F3D99] active-opacity-0"
         >
-            {loading ? <ActivityIndicator color="#C8F560" /> : <Text className="text-base font-bold text-lime">{title}</Text>}
+            {loading ? <ActivityIndicator color="#78a3f8a2" /> : <Text className="text-base font-bold text-white">{title}</Text>}
         </Pressable>
     );
 }

@@ -8,6 +8,13 @@ const ORBIT = 116; // logo ke gird ghoomne wale icons ka radius
 const BAR = 180;
 const ICONS = ['book', 'pencil', 'checkmark-done', 'people'];
 
+const COLORS = {
+  primary: '#0F3D99', // main blue
+  accent: '#4CC3FF', // golden yellow
+  surface: '#1C51B8', // halka blue (icon bubbles)
+  white: '#FFFFFF',
+};
+
 const timing = (value, duration, delay = 0, easing = Easing.out(Easing.cubic)) =>
   Animated.timing(value, { toValue: 1, duration, delay, easing, useNativeDriver: true });
 
@@ -70,14 +77,14 @@ export default function SchoolLoader() {
                   },
                 ]}
               >
-                <Ionicons name={name} size={22} color="#C8F560" />
+                <Ionicons name={name} size={22} color={COLORS.white} />
               </Animated.View>
             );
           })}
         </Animated.View>
 
         <Animated.View style={[styles.logo, { transform: [{ scale: logo }, { rotate: map(logo, '-45deg', '0deg') }] }]}>
-          <Ionicons name="school" size={60} color="#0B2E26" />
+          <Ionicons name="school" size={60} color={COLORS.primary} />
         </Animated.View>
       </View>
 
@@ -99,16 +106,16 @@ export default function SchoolLoader() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#0B2E26', alignItems: 'center', justifyContent: 'center' },
+  screen: { flex: 1, backgroundColor: COLORS.primary, alignItems: 'center', justifyContent: 'center' },
   stage: { width: 280, height: 280, alignItems: 'center', justifyContent: 'center' },
   middle: { alignItems: 'center', justifyContent: 'center' },
-  ring: { position: 'absolute', width: 112, height: 112, borderRadius: 56, borderWidth: 2, borderColor: '#C8F560' },
-  bubble: { position: 'absolute', width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: '#17453A' },
-  logo: { width: 112, height: 112, borderRadius: 34, alignItems: 'center', justifyContent: 'center', backgroundColor: '#C8F560' },
+  ring: { position: 'absolute', width: 112, height: 112, borderRadius: 56, borderWidth: 2, borderColor: COLORS.accent },
+  bubble: { position: 'absolute', width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.surface },
+  logo: { width: 112, height: 112, borderRadius: 34, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.accent },
   nameRow: { flexDirection: 'row', marginTop: 20 },
-  name: { fontSize: 32, fontWeight: '900', color: '#fff' },
-  tagline: { marginTop: 8, fontSize: 14, letterSpacing: 2, color: '#C8F560' },
-  track: { marginTop: 48, width: BAR, height: 5, borderRadius: 3, overflow: 'hidden', backgroundColor: 'rgba(255,255,255,0.15)' },
-  bar: { width: BAR, height: 5, borderRadius: 3, backgroundColor: '#C8F560' },
-  hint: { marginTop: 12, fontSize: 12, color: 'rgba(255,255,255,0.5)' },
+  name: { fontSize: 32, fontWeight: '900', color: COLORS.white },
+  tagline: { marginTop: 8, fontSize: 14, letterSpacing: 2, color: COLORS.accent },
+  track: { marginTop: 48, width: BAR, height: 5, borderRadius: 3, overflow: 'hidden', backgroundColor: 'rgba(255,255,255,0.18)' },
+  bar: { width: BAR, height: 5, borderRadius: 3, backgroundColor: COLORS.accent },
+  hint: { marginTop: 12, fontSize: 12, color: 'rgba(255,255,255,0.7)' },
 });

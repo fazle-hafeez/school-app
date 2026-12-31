@@ -32,7 +32,7 @@ export async function getProfile() {
   if (!session) return null;
   const { data, error } = await supabase
     .from('profiles')
-    .select('role, full_name, schools(name, status)')
+    .select('role, full_name, avatar_url, schools(name, status, logo_url)')
     .eq('id', session.user.id)
     .maybeSingle();
   if (error) {

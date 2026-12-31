@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useLocalSearchParams } from 'expo-router';
+import { Image } from 'expo-image';
+import { router, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from 'react-native';
@@ -15,10 +16,15 @@ import Toast from '../../components/Toast';
 import { read, write } from '../../lib/attendanceStore';
 import { friendlyError } from '../../lib/errors';
 import { isOffline } from '../../lib/network';
+import { fetchCalendar, offReason } from '../../lib/schoolCalendar';
 import { supabase } from '../../lib/supabase';
 import { useReconnect } from '../../lib/useReconnect';
 
-const BADGE = { present: 'bg-lime', absent: 'bg-red-200', leave: 'bg-peach' };
+const BADGE = {
+    present: ['bg-emerald-100', 'text-emerald-700'],
+    absent: ['bg-red-100', 'text-red-700'],
+    leave: ['bg-amber-100', 'text-amber-700'],
+};
 const ICONS = { present: 'checkmark-circle', absent: 'close-circle', leave: 'document-text' };
 
 function toDay(d) {
@@ -26,7 +32,7 @@ function toDay(d) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-// Edge function ka asli error message nikalta hai
+// Gets the real error message from an edge function
 async function errorText(e) {
     const body = await e.context?.json?.().catch(() => null);
     return friendlyError(body?.error ?? e.message);
@@ -41,19 +47,31 @@ function Action({ icon, label, onPress, danger }) {
     );
 }
 
+function Avatar({ teacher }) {
+    const [broken, setBroken] = useState(false);
+    if (teacher.avatar_url && !broken) {
+        return <Image source={{ uri: teacher.avatar_url }} onError={() => setBroken(true)} style={{ width: 48, height: 48, borderRadius: 24 }} />;
+    }
+    return (
+        <View className="h-12 w-12 items-center justify-center rounded-full bg-[#0F3D99]">
+            <Text className="text-lg font-extrabold text-white">{(teacher.full_name ?? '?').charAt(0).toUpperCase()}</Text>
+        </View>
+    );
+}
+
 export default function Teachers() {
     const { date: dateParam } = useLocalSearchParams();
     const date = dateParam || toDay(new Date());
     const isToday = date === toDay(new Date());
 
-    const [marks, setMarks] = useState(null); // null = attendance abhi load nahi hui
-    const [reasons, setReasons] = useState({}); // leave ki wajah
+    const [marks, setMarks] = useState(null); // null = attendance not loaded yet
+    const [reasons, setReasons] = useState({}); // reason for leave
     const [reason, setReason] = useState('');
     const [teachers, setTeachers] = useState([]);
     const [search, setSearch] = useState('');
     const [classes, setClasses] = useState([]);
     const [fetching, setFetching] = useState(true);
-    const [offline, setOffline] = useState(false); // offline aur cache bhi nahi
+    const [offline, setOffline] = useState(false); // offline with no cache
     const [open, setOpen] = useState(false);
     const [name, setName] = useState('');
     const [email, setEmail] = useState('');
@@ -62,7 +80,7 @@ export default function Teachers() {
     const [classSearch, setClassSearch] = useState('');
     const [dropdown, setDropdown] = useState(false);
     const [saving, setSaving] = useState(false);
-    const [selected, setSelected] = useState(null); // null = naya teacher
+    const [selected, setSelected] = useState(null); // null = new teacher
     const [view, setView] = useState('form'); // 'actions' | 'leave' | 'form'
     const [toast, setToast] = useState(null);
     const [confirming, setConfirming] = useState(false);
@@ -72,13 +90,18 @@ export default function Teachers() {
     const [resetInfo, setResetInfo] = useState(null);
     const [refreshing, setRefreshing] = useState(false);
 
-    const reconnected = useReconnect(); // net aate hi dobara load
+    const reconnected = useReconnect(); // load again when back online
+
+    const [calendar, setCalendar] = useState(null);
+    // Name of the holiday or weekly day off for this date; null on a school day
+    const holiday = offReason(calendar, date);
+    const holidayText = (reasonOff) => `${reasonOff}: you cannot mark attendance ${isToday ? 'today' : 'on this date'}.`;
 
     const showError = (message) => setToast({ type: 'error', message });
     const showSuccess = (message) => setToast({ type: 'success', message });
     const hideToast = () => setToast(null);
 
-    // Cache ki chabi har user ki alag
+    // Each user has a separate cache key
     async function cacheKey() {
         const { data: { session } } = await supabase.auth.getSession();
         const userId = session?.user.id ?? read('lastUser', '');
@@ -86,10 +109,10 @@ export default function Teachers() {
         return `students:teachers:${userId}`;
     }
 
-    // Internet na ho to server ko kuch bheje baghair message dikhayen
+    // Without internet, show a message and send nothing to the server
     async function online() {
         if (await isOffline()) {
-            setOpen(false); // khula modal band ho jaye
+            setOpen(false); // close the open modal
             showError('Internet connection required.');
             return false;
         }
@@ -99,7 +122,7 @@ export default function Teachers() {
     async function load() {
         const key = await cacheKey();
 
-        // Pehle phone mein saved data dikhayen
+        // Show data saved on the phone first
         const saved = read(key, null);
         if (saved) {
             setTeachers(saved.teachers);
@@ -112,13 +135,13 @@ export default function Teachers() {
             setReasons(day.reasons);
         }
 
-        // Offline ho to server ko call hi nahi
+        // Do not call the server when offline
         const noNet = await isOffline();
         setOffline(noNet && !saved);
         if (noNet) return setFetching(false);
 
         const [list, rooms] = await Promise.all([
-            supabase.from('profiles').select('id, full_name').eq('role', 'teacher').order('full_name'),
+            supabase.from('profiles').select('id, full_name, avatar_url').eq('role', 'teacher').order('full_name'),
             supabase.from('classes').select('id, name, teacher_id').order('name'),
         ]);
         setFetching(false);
@@ -139,6 +162,14 @@ export default function Teachers() {
 
     async function mark(ids, status, note = '') {
         if (!(await online())) return;
+        // Check again, the holiday may have been added after this screen opened
+        const latest = await fetchCalendar().catch(() => calendar);
+        const reasonOff = offReason(latest, date);
+        if (reasonOff) {
+            setCalendar(latest);
+            setOpen(false);
+            return showError(holidayText(reasonOff));
+        }
         const before = marks;
         const beforeReasons = reasons;
         setOpen(false);
@@ -147,12 +178,12 @@ export default function Teachers() {
         const rows = ids.map((id) => ({ teacher_id: id, date, status, reason: note || null }));
         const { error } = await supabase.from('teacher_attendance').upsert(rows, { onConflict: 'teacher_id,date' });
         if (error) {
-            // Save nahi hua to purana status wapas
+            // Restore the old status if saving failed
             setMarks((old) => ({ ...old, ...Object.fromEntries(ids.map((id) => [id, before[id]])) }));
             setReasons((old) => ({ ...old, ...Object.fromEntries(ids.map((id) => [id, beforeReasons[id] ?? ''])) }));
             return showError(`Attendance was not saved: ${friendlyError(error)}`);
         }
-        // Offline mein dekhne ke liye naya status bhi save
+        // Also keep the new status for offline viewing
         write(`${await cacheKey()}:${date}`, {
             marks: { ...before, ...Object.fromEntries(ids.map((id) => [id, status])) },
             reasons: { ...beforeReasons, ...Object.fromEntries(ids.map((id) => [id, note])) },
@@ -164,6 +195,7 @@ export default function Teachers() {
     }, [date]);
 
     useEffect(() => {
+        fetchCalendar().then(setCalendar).catch(() => { });
         load().catch((e) => {
             setFetching(false);
             showError(friendlyError(e));
@@ -223,7 +255,7 @@ export default function Teachers() {
         }
     }
 
-    // Pehle sheet band, phir modal
+    // Close the sheet first, then open the modal
     async function askDelete() {
         if (!(await online())) return;
         setOpen(false);
@@ -319,6 +351,13 @@ export default function Teachers() {
             <ScreenHeader title={isToday ? 'Teachers' : `Teachers · ${date}`} />
 
             <View className="flex-1 overflow-hidden rounded-t-[32px] bg-page">
+                {holiday ? (
+                    <View accessibilityRole="alert" className="mx-5 mt-5 flex-row items-center gap-3 rounded-2xl bg-red-100 p-4">
+                        <Ionicons name="sunny-outline" size={24} color="#B91C1C" />
+                        <Text className="flex-1 font-bold text-red-700">{holidayText(holiday)}</Text>
+                    </View>
+                ) : null}
+
                 {teachers.length > 0 && (
                     <View className="gap-3 px-5 pt-5">
                         <TextInput
@@ -331,9 +370,9 @@ export default function Teachers() {
                         />
                         <View className="flex-row items-center justify-between">
                             <Text className="text-lg font-extrabold text-brand">Teachers ({shown.length})</Text>
-                            {unmarked.length > 0 && (
+                            {!holiday && unmarked.length > 0 && (
                                 <Pressable accessibilityRole="button" onPress={() => mark(unmarked.map((t) => t.id), 'present')} className="min-h-[44px] justify-center rounded-full bg-lime px-4">
-                                    <Text className="text-xs font-bold text-brand">Mark remaining present</Text>
+                                    <Text className="text-xs font-bold text-darkBlue">Mark remaining present</Text>
                                 </Pressable>
                             )}
                         </View>
@@ -367,21 +406,19 @@ export default function Teachers() {
                         </View>
                     )}
                     renderItem={({ item }) => {
-                        const status = marks?.[item.id];
+                        const status = holiday ? null : marks?.[item.id];
                         const note = status === 'leave' ? reasons[item.id] : '';
                         return (
                             <Pressable accessibilityRole="button" onPress={() => openActions(item)} className="rounded-3xl bg-white p-4 active:opacity-70">
                                 <View className="flex-row items-center gap-3">
-                                    <View className="h-12 w-12 items-center justify-center rounded-full bg-lime">
-                                        <Text className="text-lg font-extrabold text-brand">{(item.full_name ?? '?').charAt(0).toUpperCase()}</Text>
-                                    </View>
+                                    <Avatar teacher={item} />
                                     <View className="flex-1">
                                         <Text numberOfLines={1} className="text-base font-bold capitalize text-brand">{item.full_name}</Text>
                                         <Text className="text-xs text-muted">{classNames(item.id) || 'No class assigned'}</Text>
                                     </View>
-                                    {marks && (
-                                        <View className={`rounded-full px-3 py-1 ${status ? BADGE[status] : 'bg-brand/10'}`}>
-                                            <Text className="text-xs font-bold capitalize text-brand">{status ?? 'Not marked'}</Text>
+                                    {(holiday || marks) && (
+                                        <View className={`rounded-full px-3 py-1 ${status ? BADGE[status][0] : 'bg-slate-100'}`}>
+                                            <Text className={`text-xs font-bold capitalize ${status ? BADGE[status][1] : 'text-slate-500'}`}>{status ?? (holiday ? 'Holiday' : 'Not marked')}</Text>
                                         </View>
                                     )}
                                     <Ionicons name="ellipsis-vertical" size={20} color="#4F625C" />
@@ -399,8 +436,8 @@ export default function Teachers() {
                 />
 
                 {!fetching && (
-                    <Pressable accessibilityRole="button" accessibilityLabel="Add student" onPress={() => openForm()} className="absolute bottom-6 right-6 h-16 w-16 items-center justify-center rounded-full bg-brand active:opacity-80">
-                        <Ionicons name="add" size={32} color="#C8F560" />
+                    <Pressable accessibilityRole="button" accessibilityLabel="Add teacher" onPress={() => openForm()} className="absolute bottom-6 right-6 h-16 w-16 items-center justify-center rounded-full bg-brand active:opacity-80">
+                        <Ionicons name="add" size={32} color="lime" />
                     </Pressable>
                 )}
             </View>
@@ -409,7 +446,12 @@ export default function Teachers() {
                 {view === 'actions' && selected && (
                     <>
                         <Text className="text-xl font-extrabold capitalize text-brand">{selected.full_name}</Text>
-                        {marks && (
+                        {holiday ? (
+                            <View className="flex-row items-center gap-3 rounded-2xl bg-red-100 px-4 py-3">
+                                <Ionicons name="sunny-outline" size={20} color="#B91C1C" />
+                                <Text className="flex-1 text-sm font-semibold text-red-700">{holidayText(holiday)}</Text>
+                            </View>
+                        ) : marks && (
                             <>
                                 <Action icon={ICONS.present} label="Mark present" onPress={() => mark([selected.id], 'present')} />
                                 <Action icon={ICONS.absent} label="Mark absent" onPress={() => mark([selected.id], 'absent')} />
@@ -421,6 +463,15 @@ export default function Teachers() {
                             </>
                         )}
                         <Action icon="key-outline" label="Reset password" onPress={() => openPassword(selected)} />
+                        <Action
+                            icon="book-outline"
+                            label="Classes & subjects"
+                            onPress={async () => {
+                                if (!(await online())) return;
+                                setOpen(false);
+                                router.push({ pathname: '/principal/teacher-subjects', params: { id: selected.id, name: selected.full_name } });
+                            }}
+                        />
                         <Action icon="create-outline" label="Edit teacher" onPress={() => openForm(selected)} />
                         <Action icon="trash-outline" label="Delete teacher" danger onPress={askDelete} />
                     </>

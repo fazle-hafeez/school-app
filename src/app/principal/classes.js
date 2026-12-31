@@ -206,7 +206,7 @@ export default function Classes() {
         ListHeaderComponent={fetching ? null : (
           <View className="gap-3">
             <View className="gap-3 rounded-3xl bg-white p-4">
-              <Field label="New class" value={name} onChangeText={setName} placeholder="e.g. Class 6-A" />
+              <Field label="New class" value={name} onChangeText={setName} placeholder="e.g. 6th (Section A)" />
               <Button title="Add class" loading={loading} onPress={addClass} />
             </View>
             <Text className="mt-3 text-lg font-extrabold text-brand">All classes ({classes.length})</Text>
@@ -235,7 +235,7 @@ export default function Classes() {
             className="flex-row items-center gap-4 rounded-3xl bg-white p-4 active:opacity-70"
           >
             <View className="h-12 w-12 items-center justify-center rounded-2xl bg-lime">
-              <Ionicons name="school" size={24} color="#0B2E26" />
+              <Ionicons name="school" size={24} color="#0c071c" />
             </View>
             <View className="flex-1">
               <Text className="text-base font-bold text-brand">{item.name}</Text>

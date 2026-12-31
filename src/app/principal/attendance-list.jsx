@@ -4,6 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { TeacherCard, fetchPeople } from '../../components/AttendancePeople';
 import OfflineEmpty from '../../components/OfflineEmpty';
 import ScreenHeader from '../../components/ScreenHeader';
 import Skeleton from '../../components/Skeleton';
@@ -104,12 +105,23 @@ export default function AttendanceList() {
     const [reload, setReload] = useState(0); // badhne par dobara load
     const [refreshing, setRefreshing] = useState(false);
     const [toast, setToast] = useState(null);
+    const [people, setPeople] = useState({ key: '', data: {} });
     const reconnected = useReconnect(); // net aate hi dobara load
 
     const key = `${view}-${mode}-${period}-${status}`;
     const fetching = result?.key !== key;
     const rows = fetching ? [] : result.rows;
     const message = fetching ? '' : result.message;
+
+    useEffect(() => {
+        if (view !== 'teachers') return;
+        let active = true;
+        supabase.auth.getSession()
+            .then(({ data: { session } }) => loadCached(`teacher:people:${session?.user.id}:${key}`, () => fetchPeople(view, mode, period, status)))
+            .then((r) => active && setPeople({ key, data: r.data ?? {} }))
+            .catch((e) => console.log('PEOPLE ERROR:', e.message));
+        return () => { active = false; };
+    }, [key, reload, reconnected]);
 
     useEffect(() => {
         let active = true;
@@ -202,46 +214,30 @@ export default function AttendanceList() {
                         </View>
                     )
                 }
-                renderItem={({ item }) => student ? <DayRow item={item} status={status} /> : view === 'teachers' ? (
-                    <View className="rounded-3xl bg-white p-4">
-                        <View className="flex-row items-center gap-3">
-                            <View className="h-12 w-12 items-center justify-center rounded-full bg-lime/90">
-                                <Text className="text-lg font-extrabold text-brand">{item.name.charAt(0).toUpperCase()}</Text>
+                renderItem={({ item }) => {
+                    if (student) return <DayRow item={item} status={status} />;
+                    const found = people.key === key ? people.data : {};
+                    if (view === 'teachers') {
+                        return <TeacherCard item={item} avatar={found[String(item.name).trim().toLowerCase()]} status={status} title={title} mode={mode} label={label} />;
+                    }
+                    return (
+                        <Pressable
+                            accessibilityRole="button"
+                            disabled={!canOpen}
+                            onPress={() => router.push({ pathname: '/principal/class-attendance', params: { name: item.name, mode, period, status } })}
+                            className="flex-row items-center gap-4 rounded-3xl bg-white p-4 active:opacity-70"
+                        >
+                            <View className="h-12 w-12 items-center justify-center rounded-2xl bg-blue-50">
+                                <Ionicons name="school" size={24} color="#0F3D99" />
                             </View>
                             <View className="flex-1">
-                                <Text numberOfLines={1} className="text-base font-bold text-brand">{item.name}</Text>
-                                <Text className="mt-0.5 text-xs text-muted">{label}</Text>
+                                <Text numberOfLines={1} className="text-base font-bold text-[#0A1F4D]">{item.name}</Text>
+                                <Text className="mt-0.5 text-sm text-slate-500">{title}: {item[status]}</Text>
                             </View>
-                            <View className={`rounded-full px-3 py-1.5 ${TILE[status]}`}>
-                                <Text className="text-xs font-bold text-brand">
-                                    {mode === 'monthly' ? `${item[status]} ${Number(item[status]) === 1 ? 'day' : 'days'}` : title}
-                                </Text>
-                            </View>
-                        </View>
-
-                        {status === 'on_leave' && item.reasons?.map((r, i) => (
-                            <View key={i} className="mt-3 rounded-2xl bg-page px-3 py-2">
-                                <Text className="text-xs text-muted">Reason: {r.reason || 'Not given'}</Text>
-                            </View>
-                        ))}
-                    </View>
-                ) : (
-                    <Pressable
-                        accessibilityRole="button"
-                        disabled={!canOpen}
-                        onPress={() => router.push({ pathname: '/principal/class-attendance', params: { name: item.name, mode, period, status } })}
-                        className="flex-row items-center gap-4 rounded-3xl bg-white p-4 active:opacity-70"
-                    >
-                        <View className="h-12 w-12 items-center justify-center rounded-2xl bg-lime/90">
-                            <Ionicons name="school" size={24} color="#0B2E26" />
-                        </View>
-                        <View className="flex-1">
-                            <Text numberOfLines={1} className="text-base font-bold text-brand">{item.name}</Text>
-                            <Text className="mt-0.5 text-sm text-muted">{title}: {item[status]}</Text>
-                        </View>
-                        {canOpen && <Ionicons name="chevron-forward" size={20} color="#4F625C" />}
-                    </Pressable>
-                )}
+                            {canOpen && <Ionicons name="chevron-forward" size={20} color="#94A3B8" />}
+                        </Pressable>
+                    );
+                }}
             />
 
             <Toast toast={toast} onHide={() => setToast(null)} />

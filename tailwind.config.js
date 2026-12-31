@@ -4,7 +4,7 @@ module.exports = {
   presets: [require('nativewind/preset')],
   theme: {
     extend: {
-      colors: { brand: '#0B2E26', lime: '#C8F560', page: '#F1F4EC', peach: '#FFE3C2', muted: '#4F625C', soft: '#B7CCC4' },
+      colors: { brand: '#0F3D99', lime: '#4CC3FF', page: '#F3F6FC', peach: '#FFE3C2', muted: '#64748B', soft: '#DBEAFE', darkBlue: '#0A1F4D' },
     },
   },
 };

@@ -3,7 +3,7 @@ import * as Network from 'expo-network';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useState } from 'react';
-import { FlatList, Pressable, RefreshControl, Text, TextInput, View } from 'react-native';
+import { FlatList, Image, Pressable, RefreshControl, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button, Field } from '../../components/AuthUI';
 import BottomSheet from '../../components/BottomSheet';
@@ -16,10 +16,15 @@ import Toast from '../../components/Toast';
 import { isPending, queue, read, sync, write } from '../../lib/attendanceStore';
 import { friendlyError } from '../../lib/errors';
 import { isOffline } from '../../lib/network';
+import { fetchCalendar, offReason } from '../../lib/schoolCalendar';
 import { getProfile, supabase } from '../../lib/supabase';
 import { useReconnect } from '../../lib/useReconnect';
 
-const BADGE = { present: 'bg-lime', absent: 'bg-red-200', leave: 'bg-peach' };
+const BADGE = {
+  present: ['bg-emerald-100', 'text-emerald-700'],
+  absent: ['bg-red-100', 'text-red-700'],
+  leave: ['bg-amber-100', 'text-amber-700'],
+};
 const ICONS = { present: 'checkmark-circle', absent: 'close-circle', leave: 'document-text' };
 
 function toDay(d) {
@@ -43,6 +48,18 @@ function Action({ icon, label, onPress, danger }) {
   );
 }
 
+function Avatar({ student }) {
+  const [broken, setBroken] = useState(false);
+  if (student.avatar_url && !broken) {
+    return <Image source={{ uri: student.avatar_url }} onError={() => setBroken(true)} style={{ width: 48, height: 48, borderRadius: 24 }} />;
+  }
+  return (
+    <View className="h-12 w-12 items-center justify-center rounded-full bg-[#0F3D99]">
+      <Text className="text-lg font-extrabold text-white">{student.name.trim().charAt(0).toUpperCase()}</Text>
+    </View>
+  );
+}
+
 export default function Students() {
   const { id, title, date: dateParam } = useLocalSearchParams();
   const date = dateParam || toDay(new Date());
@@ -51,12 +68,12 @@ export default function Students() {
   const key = `attendance:${id}:${date}`;
 
   const [allStudents, setAllStudents] = useState([]);
-  const students = allStudents; // har date par saare students
+  const students = allStudents; // all students on every date
   const [marks, setMarks] = useState({});
   const [reasons, setReasons] = useState({});
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState(false);
-  const [view, setView] = useState('form'); // 'actions' | 'leave' | 'password' | 'form'
+  const [view, setView] = useState('form'); // 'actions' | 'leave' | 'password' | 'parent' | 'form'
   const [selected, setSelected] = useState(null);
   const [name, setName] = useState('');
   const [rollNo, setRollNo] = useState('');
@@ -64,20 +81,26 @@ export default function Students() {
   const [reason, setReason] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [loginEmail, setLoginEmail] = useState('');
-  const [resetInfo, setResetInfo] = useState(null); // naya login dikhane ke liye
+  const [resetInfo, setResetInfo] = useState(null); // to show the new login
+  const [parent, setParent] = useState({ name: '', email: '', password: '' });
+  const changeParent = (field) => (value) => setParent((old) => ({ ...old, [field]: value }));
   const [fetching, setFetching] = useState(true);
-  const [offline, setOffline] = useState(false); // offline aur cache bhi nahi
+  const [offline, setOffline] = useState(false); // offline with no cache
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState(null);
   const [confirming, setConfirming] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const reconnected = useReconnect();
+  const [calendar, setCalendar] = useState(null);
+  // Name of the holiday or weekly day off for this date; null on a school day
+  const holiday = offReason(calendar, date);
+  const holidayMessage = `${holiday}: you cannot mark attendance ${isToday ? 'today' : 'on this date'}.`;
   const [deleting, setDeleting] = useState(false);
-  // Offline mein bhi buttons dikhein, is liye role phone mein yaad rakhte hain
+  // Remember the role on the phone so buttons also show offline
   const [role, setRole] = useState(() => read('students:role', null));
-  const canManage = role === 'principal' || role === 'teacher'; // add aur edit
+  const canManage = role === 'principal' || role === 'teacher'; // add and edit
   const canDelete = role === 'principal';
-  // Purani date par lagi hui attendance sirf principal badal sakta hai
+  // Only the principal can change attendance marked on a past date
   const isLocked = (studentId) => isPast && role !== 'principal' && Boolean(marks[studentId]);
 
   const showError = (message) => setToast({ type: 'error', message });
@@ -96,11 +119,11 @@ export default function Students() {
       .catch(() => { });
   }, [reconnected]);
 
-  // Internet na ho to server ko kuch bheje baghair message dikhayen
+  // Without internet, show a message and send nothing to the server
   async function online() {
     const net = await Network.getNetworkStateAsync();
     if (net.isConnected === false || net.isInternetReachable === false) {
-      setOpen(false); // khula modal band ho jaye
+      setOpen(false); // close the open modal
       showError('Internet connection required.');
       return false;
     }
@@ -108,7 +131,7 @@ export default function Students() {
   }
 
   async function load() {
-    // Pehle phone mein saved data dikhayen
+    // Show data saved on the phone first
     const cached = read(`students:${id}`, null);
     if (cached) {
       setAllStudents(cached);
@@ -117,7 +140,7 @@ export default function Students() {
       setFetching(false);
     }
 
-    // Offline ho to server ko call hi nahi
+    // Do not call the server when offline
     const noNet = await isOffline();
     setOffline(noNet && !cached);
     if (noNet) {
@@ -129,7 +152,17 @@ export default function Students() {
 
     const { data, error } = await supabase.from('students').select('id, name, roll_no, joined_on, user_id').eq('class_id', id);
     const list = data ? data.sort(byRoll) : read(`students:${id}`, []);
-    // Saved list dikh rahi ho to offline par koi message nahi
+    if (data) {
+      const ids = list.map((s) => s.user_id).filter(Boolean);
+      if (ids.length) {
+        const profiles = await supabase.from('profiles').select('id, avatar_url').in('id', ids);
+        if (!profiles.error) {
+          const photos = new Map(profiles.data.map((p) => [p.id, p.avatar_url]));
+          list.forEach((s) => { s.avatar_url = photos.get(s.user_id) ?? null; });
+        }
+      }
+    }
+    // No message if a saved list is already showing
     if (error && !cached) showError('No internet connection.');
     if (!error) write(`students:${id}`, list);
 
@@ -152,9 +185,10 @@ export default function Students() {
     return list;
   }
 
-  // Screen par wapas aate hi list refresh hoti hai
+  // Refresh the list when returning to the screen
   useFocusEffect(
     useCallback(() => {
+      fetchCalendar().then(setCalendar).catch(() => { });
       load().catch((e) => {
         showError(friendlyError(e));
         setFetching(false);
@@ -163,7 +197,7 @@ export default function Students() {
   );
 
   async function refresh() {
-    if (!(await online())) return; // offline ho to sirf message
+    if (!(await online())) return; // only a message when offline
     setRefreshing(true);
     try {
       await load();
@@ -183,6 +217,14 @@ export default function Students() {
   // Saves on the phone first, then sends to Supabase
   async function mark(ids, status, note = '') {
     if (!(await online())) return;
+    // Check again, the holiday may have been added after this screen opened
+    const latest = await fetchCalendar().catch(() => calendar);
+    const reasonOff = offReason(latest, date);
+    if (reasonOff) {
+      setCalendar(latest);
+      setOpen(false);
+      return showError(`${reasonOff}: you cannot mark attendance ${isToday ? 'today' : 'on this date'}.`);
+    }
     if (ids.some(isLocked)) return showError('Only the principal can change past attendance.');
     const nextMarks = { ...marks };
     const nextReasons = { ...reasons };
@@ -224,6 +266,36 @@ export default function Students() {
     router.push({ pathname: '/principal/create-student', params: { studentId: student.id, name: student.name } });
   }
 
+  async function openParent() {
+    if (!(await online())) return;
+    setParent({ name: '', email: '', password: '' });
+    setView('parent');
+  }
+
+  async function addParent() {
+    const values = { name: parent.name.trim(), email: parent.email.trim().toLowerCase(), password: parent.password };
+    if (!values.name) return showError("Please enter the parent's name.");
+    if (!/^\S+@\S+\.\S+$/.test(values.email)) return showError('Please enter a valid email.');
+    if (values.password.length < 8) return showError('Password is too short. Use at least 8 characters.');
+    if (!(await online())) return;
+    setSaving(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('create-parent', { body: { studentId: selected.id, ...values } });
+      if (error) {
+        const info = await error.context?.json?.().catch(() => null);
+        throw new Error(info?.error ?? error.message);
+      }
+      setOpen(false);
+      showSuccess(data.existing
+        ? `${selected.name} was linked to the existing parent account. The password was not changed.`
+        : `Parent account created for ${selected.name}.`);
+    } catch (e) {
+      showError(`Could not add the parent: ${e.message}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function saveStudent() {
     if (!name.trim()) return showError("Student name is missing. Please enter the student's full name.");
     if (!selected && joinedOn) {
@@ -262,7 +334,7 @@ export default function Students() {
     }
   }
 
-  // Pehle sheet band, phir modal (iOS par dono modal aik saath nahi badalte)
+  // Close the sheet first, then open the modal (iOS cannot switch both at once)
   async function askDelete() {
     if (!(await online())) return;
     setOpen(false);
@@ -309,7 +381,7 @@ export default function Students() {
     }
   }
 
-  // Bacha password bhool jaye to naya set karein
+  // Set a new password if the student forgets it
   async function resetPassword() {
     if (newPassword.length < 8) return showError('Password is too short. Use at least 8 characters.');
     if (!(await online())) return;
@@ -318,7 +390,7 @@ export default function Students() {
       const data = await callReset({ studentId: selected.id, password: newPassword });
       setOpen(false);
       const info = `Login: ${data.email}\nNew password: ${newPassword}`;
-      setTimeout(() => setResetInfo(info), 350); // pehle sheet band ho
+      setTimeout(() => setResetInfo(info), 350); // let the sheet close first
     } catch (e) {
       showError(`Could not reset the password: ${e.message}`);
     } finally {
@@ -331,11 +403,18 @@ export default function Students() {
   const unmarked = students.filter((s) => !marks[s.id]);
 
   return (
-    <SafeAreaView className="flex-1 bg-brand" edges={['top', 'bottom']}>
+    <SafeAreaView className="flex-1 bg-[#0F3D99]" edges={['top', 'bottom']}>
       <StatusBar style="light" />
       <ScreenHeader title={isToday ? title : `${title} · ${date}`} />
 
       <View className="flex-1 overflow-hidden rounded-t-[32px] bg-page">
+        {holiday ? (
+          <View accessibilityRole="alert" className="mx-5 mt-5 flex-row items-center gap-3 rounded-2xl bg-red-100 p-4">
+            <Ionicons name="sunny-outline" size={24} color="#B91C1C" />
+            <Text className="flex-1 font-bold text-red-700">{holidayMessage}</Text>
+          </View>
+        ) : null}
+
         {students.length > 0 && (
           <View className="gap-3 px-5 pt-5">
             <TextInput
@@ -348,7 +427,7 @@ export default function Students() {
             />
             <View className="flex-row items-center justify-between">
               <Text className="text-lg font-extrabold text-brand">Students ({shown.length})</Text>
-              {unmarked.length > 0 && (
+              {!holiday && unmarked.length > 0 && (
                 <Pressable accessibilityRole="button" onPress={() => mark(unmarked.map((s) => s.id), 'present')} className="min-h-[44px] justify-center rounded-full bg-lime px-4">
                   <Text className="text-xs font-bold text-brand">Mark remaining present</Text>
                 </Pressable>
@@ -390,22 +469,20 @@ export default function Students() {
             )
           }
           renderItem={({ item }) => {
-            const status = marks[item.id];
+            const status = holiday ? null : marks[item.id];
             const note = status === 'leave' ? reasons[item.id] : '';
             return (
               <Pressable accessibilityRole="button" onPress={() => openActions(item)} className="rounded-3xl bg-white p-4 active:opacity-70">
                 <View className="flex-row items-center gap-3">
-                  <View className="h-12 w-12 items-center justify-center rounded-full bg-lime">
-                    <Text className="text-lg font-extrabold text-brand">{item.name.trim().charAt(0).toUpperCase()}</Text>
-                  </View>
+                  <Avatar student={item} />
 
                   <View className="flex-1">
                     <Text numberOfLines={1} className="text-base font-bold capitalize text-brand">{item.name}</Text>
                     <Text className="text-xs text-muted">Roll no. {item.roll_no ?? '–'}</Text>
                   </View>
 
-                  <View className={`rounded-full px-3 py-1 ${status ? BADGE[status] : 'bg-brand/10'}`}>
-                    <Text className="text-xs font-bold capitalize text-brand">{status ?? 'Not marked'}</Text>
+                  <View className={`rounded-full px-3 py-1 ${status ? BADGE[status][0] : 'bg-slate-100'}`}>
+                    <Text className={`text-xs font-bold capitalize ${status ? BADGE[status][1] : 'text-slate-500'}`}>{status ?? (holiday ? 'Holiday' : 'Not marked')}</Text>
                   </View>
                   {isLocked(item.id) && <Ionicons name="lock-closed" size={16} color="#B45309" />}
                   <Ionicons name="ellipsis-vertical" size={20} color="#4F625C" />
@@ -433,7 +510,12 @@ export default function Students() {
         {view === 'actions' && selected && (
           <>
             <Text className="text-xl font-extrabold text-brand">{selected.name}</Text>
-            {isLocked(selected.id) ? (
+            {holiday ? (
+              <View className="flex-row items-center gap-3 rounded-2xl bg-red-100 px-4 py-3">
+                <Ionicons name="sunny-outline" size={20} color="#B91C1C" />
+                <Text className="flex-1 text-sm font-semibold text-red-700">{holidayMessage}</Text>
+              </View>
+            ) : isLocked(selected.id) ? (
               <View className="flex-row items-center gap-3 rounded-2xl bg-peach px-4 py-3">
                 <Ionicons name="lock-closed" size={20} color="#B45309" />
                 <Text className="flex-1 text-sm font-semibold text-brand">Attendance is locked. Only the principal can change it.</Text>
@@ -464,6 +546,7 @@ export default function Students() {
                 ) : (
                   <Action icon="person-add-outline" label="Create account" onPress={() => openAccount(selected)} />
                 )}
+                {role === 'principal' && <Action icon="people-outline" label="Add parent" onPress={openParent} />}
                 <Action icon="create-outline" label="Edit student" onPress={() => openForm(selected)} />
                 {canDelete && <Action icon="trash-outline" label="Delete student" danger onPress={askDelete} />}
               </>
@@ -488,6 +571,16 @@ export default function Students() {
             </View>
             <Field label="New password" value={newPassword} onChangeText={setNewPassword} autoCapitalize="none" placeholder="At least 8 characters" />
             <Button title="Change password" loading={saving} onPress={resetPassword} />
+          </>
+        )}
+
+        {view === 'parent' && selected && (
+          <>
+            <Text className="text-xl font-extrabold text-brand">Parent of {selected.name}</Text>
+            <Field label="Parent name" value={parent.name} onChangeText={changeParent('name')} placeholder="e.g. Bilal Khan" />
+            <Field label="Email" value={parent.email} onChangeText={changeParent('email')} keyboardType="email-address" autoCapitalize="none" placeholder="parent@example.com" />
+            <Field label="Temporary password" value={parent.password} onChangeText={changeParent('password')} autoCapitalize="none" placeholder="At least 8 characters" />
+            <Button title="Add parent" loading={saving} onPress={addParent} />
           </>
         )}
 

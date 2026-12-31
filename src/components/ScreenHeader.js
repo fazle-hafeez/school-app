@@ -22,9 +22,9 @@ export default function ScreenHeader({ title }) {
         onPress={() => {
           // TODO: help modal
         }}
-        className="h-12 w-12 items-center justify-center rounded-2xl bg-lime active:opacity-70"
+        className="h-12 w-12 items-center justify-center rounded-2xl bg-white/10 active:opacity-70"
       >
-        <Ionicons name="help" size={24} color="#0B2E26" />
+        <Ionicons name="help" size={24} color="white" />
       </Pressable>
     </View>
   );

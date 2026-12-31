@@ -104,12 +104,18 @@ export default function Homework() {
     const [mine, setMine] = useState({}); // { homework_id: meri submission }
     const [submitting, setSubmitting] = useState(null);
     const [checking, setChecking] = useState(null);
+    const [assigned, setAssigned] = useState([]);
 
     const showError = (message) => setToast({ type: 'error', message });
     const showSuccess = (message) => setToast({ type: 'success', message });
     const hideToast = () => setToast(null);
 
     const canAdd = user.role === 'principal' || user.role === 'teacher';
+
+    // Kya ye homework teacher ke apne subject ka hai?
+    const mySubject = (h) => assigned.some(
+        (a) => a.class_id === h.class_id && a.subject.trim().toLowerCase() === (h.subject ?? '').trim().toLowerCase()
+    );
 
     const { room } = useLocalSearchParams();
     // Saved data ho tab bhi skeleton 2 second dikhe
@@ -119,7 +125,8 @@ export default function Homework() {
         return () => clearTimeout(timer);
     }, []);
 
-    const showClasses = canAdd && !room;
+    // Class wise list sirf principal ke liye; teacher aur student ko seedha homework
+    const showClasses = user.role === 'principal' && !room;
     // Sirf wo classes jin ko homework diya gaya hai, 6th, 7th, 8th ki tarteeb se
     const groups = Object.values(items.reduce((all, h) => {
         all[h.class_id] ??= { id: h.class_id, name: h.classes?.name ?? 'Class', count: 0 };
@@ -150,6 +157,7 @@ export default function Homework() {
             saved = read(key, null);
             if (saved) {
                 setUser(saved.user);
+                setAssigned(saved.assigned ?? []);
                 setItems(saved.items);
                 setClasses(saved.classes);
                 setPhotoUrls(saved.photoUrls);
@@ -165,6 +173,8 @@ export default function Homework() {
 
             if (!session) throw new Error('Your session has ended. Please log in again.');
             const profile = await getProfile();
+            const subs2 = await supabase.from('class_subjects').select('class_id, subject').eq('teacher_id', session.user.id);
+            if (subs2.error) throw subs2.error;
             const [list, rooms] = await Promise.all([
                 // Kis ko kya dikhega, ye database ki policy tay karti hai
                 supabase.from('homework').select('id, subject, title, details, photo_path, due_date, created_at, created_by, class_id, classes(name)').order('due_date', { ascending: false }),
@@ -191,7 +201,8 @@ export default function Homework() {
             const fresh = {
                 user: { id: session.user.id, role: profile?.role },
                 items: list.data,
-                classes: profile?.role === 'teacher' ? rooms.data.filter((c) => c.teacher_id === session.user.id) : rooms.data,
+                classes: profile?.role === 'teacher' ? rooms.data.filter((c) => subs2.data.some((a) => a.class_id === c.id)) : rooms.data,
+                assigned: subs2.data,
                 photoUrls: urls,
                 studentId: me.data?.id ?? null,
                 mine: submissions,
@@ -199,6 +210,7 @@ export default function Homework() {
             setUser(fresh.user);
             setItems(fresh.items);
             setClasses(fresh.classes);
+            setAssigned(fresh.assigned);
             setPhotoUrls(fresh.photoUrls);
             setStudentId(fresh.studentId);
             setMine(fresh.mine);
@@ -316,6 +328,11 @@ export default function Homework() {
         if (!(await online())) return setToDelete(null);
         setDeleting(true);
         try {
+            // Photos hatane se pehle permission check: kuch badle baghair update,
+            // taake trigger aur update policy rok sakein
+            const check = await supabase.from('homework').update({ title: toDelete.title }).eq('id', toDelete.id).select('id').single();
+            if (check.error) throw check.error;
+
             // Bachon ki photos homework delete hone se PEHLE hatani hain, baad mein policy ijazat nahi deti
             const subs = await supabase.from('homework_submissions').select('photo_paths').eq('homework_id', toDelete.id);
             if (subs.error) throw subs.error;
@@ -384,7 +401,7 @@ export default function Homework() {
                                     <Text className="text-xs font-bold text-muted">{[item.classes?.name, item.subject].filter(Boolean).join(' · ')}</Text>
                                     <Text className="text-base font-bold text-brand">{item.title}</Text>
                                 </View>
-                                {(user.role === 'principal' || (user.role === 'teacher' && item.created_by === user.id)) && (
+                                {(user.role === 'principal' || (user.role === 'teacher' && item.created_by === user.id && mySubject(item))) && (
                                     <View className="flex-row">
                                         <Pressable accessibilityRole="button" accessibilityLabel="Edit homework" onPress={() => openForm(item)} className="h-11 w-11 items-center justify-center active:opacity-60">
                                             <Ionicons name="create-outline" size={20} color="#0B2E26" />
@@ -417,7 +434,7 @@ export default function Homework() {
                                     <Text className="font-bold text-brand">{mine[item.id] ? `${STATUS[mine[item.id].status]} · View` : 'Submit homework'}</Text>
                                 </Pressable>
                             )}
-                            {(user.role === 'principal' || (user.role === 'teacher' && classes.some((c) => c.id === item.class_id))) && (
+                            {(user.role === 'principal' || (user.role === 'teacher' && mySubject(item))) && (
                                 <Pressable accessibilityRole="button" onPress={() => setChecking(item)} className="mt-3 min-h-[44px] items-center justify-center rounded-xl bg-lime/50 active:opacity-70">
                                     <Text className="font-bold text-brand">View submissions</Text>
                                 </Pressable>
@@ -452,6 +469,7 @@ export default function Homework() {
                                         onPress={() => {
                                             setClassId(c.id);
                                             setDropdown(false);
+                                            if (user.role === 'teacher') setSubject('');
                                         }}
                                         className={`min-h-[44px] flex-row items-center justify-between rounded-lg px-3 ${classId === c.id ? 'bg-lime/50' : ''}`}
                                     >
@@ -464,7 +482,17 @@ export default function Homework() {
                         </View>
                     )}
 
-                    <Field label="Subject" value={subject} onChangeText={setSubject} placeholder="Enter subject" />
+                    {user.role === 'teacher' ? (
+                        <View className="flex-row flex-wrap gap-2">
+                            {assigned.filter((a) => a.class_id === classId).map((a) => (
+                                <Pressable key={a.subject} accessibilityRole="button" onPress={() => setSubject(a.subject)} className={`h-11 justify-center rounded-full px-4 ${subject === a.subject ? 'bg-lime' : 'bg-white'}`}>
+                                    <Text className="font-bold text-brand">{a.subject}</Text>
+                                </Pressable>
+                            ))}
+                        </View>
+                    ) : (
+                        <Field label="Subject" value={subject} onChangeText={setSubject} placeholder="Enter subject" />
+                    )}
                     <Field label="Title" value={title} onChangeText={setTitle} placeholder="e.g. Math exercise 5" />
                     <Text className="font-semibold text-brand">Photo (optional)</Text>
                     {photo || oldPhoto ? (
